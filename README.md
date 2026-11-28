@@ -1,57 +1,147 @@
-# Rust template
+# oido-rs
 
-[![CI](https://github.com/veeso/rust-template/actions/workflows/ci.yml/badge.svg)](https://github.com/veeso/rust-template/actions/workflows/ci.yml)
-[![TruffleHog](https://github.com/veeso/rust-template/actions/workflows/trufflehog.yml/badge.svg)](https://github.com/veeso/rust-template/actions/workflows/trufflehog.yml)
-[![zizmor](https://github.com/veeso/rust-template/actions/workflows/zizmor.yml/badge.svg)](https://github.com/veeso/rust-template/actions/workflows/zizmor.yml)
-[![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![license-gpl](https://img.shields.io/crates/l/oido-rs.svg?logo=rust)](https://www.gnu.org/licenses/gpl-3.0)
+[![latest-version](https://img.shields.io/crates/v/oido-rs.svg?logo=rust)](https://crates.io/crates/oido-rs)
+[![docs](https://docs.rs/oido-rs/badge.svg?logo=rust)](https://docs.rs/oido-rs)
+
+[![CI](https://github.com/veeso/oido-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/veeso/oido-rs/actions/workflows/ci.yml)
+[![TruffleHog](https://github.com/veeso/oido-rs/actions/workflows/trufflehog.yml/badge.svg)](https://github.com/veeso/oido-rs/actions/workflows/trufflehog.yml)
+[![zizmor](https://github.com/veeso/oido-rs/actions/workflows/zizmor.yml/badge.svg)](https://github.com/veeso/oido-rs/actions/workflows/zizmor.yml)
+[![Coverage](https://coveralls.io/repos/github/veeso/oido-rs/badge.svg?branch=main)](https://coveralls.io/github/veeso/oido-rs?branch=main)
 [![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-%23FE5196?logo=conventionalcommits&logoColor=white)](https://www.conventionalcommits.org)
 
-A reusable Rust 1.98.0 project template with a complete local and continuous
-integration toolchain.
+Unofficial `no_std` Rust port of the
+[Oído](https://github.com/lokutor-ai/oido) on-device speech-to-text engine.
+Runs anywhere with `alloc`, with optional ESP32-S3 vector speed-ups. Bit-exact
+with the C engine.
 
-The starter package builds as both a library and a binary. Keep both targets or
-remove one to match the project you are creating.
+The port follows upstream commit `c8d60325ba8bffd4bad65a9ac63c713ee64d1aae`.
+It is not affiliated with Lokutor, the maker of Oído.
 
-## Use this template
+The engine transcribes English speech entirely on the device, with nothing sent
+to the cloud. On the same computer, transcripts and logits match the C engine
+bit for bit, and segmenter samples match it within one unit.
 
-Create a repository from
-[veeso/rust-template](https://github.com/veeso/rust-template), then review this
-checklist:
+## Use it as a library
 
-1. Replace `rust-template` and `rust_template` in `Cargo.toml` and `src/`.
-2. Update the author, repository, homepage, description, keywords, and
-   categories in `Cargo.toml`.
-3. Replace repository links and badges in this README.
-4. Choose whether to keep the library target, binary target, or both.
-5. Review the license and dependency policy in `LICENSE` and `deny.toml`.
-6. Configure crates.io trusted publishing for `.github/workflows/publish.yml`.
-7. Run `just fmt`, `just check`, and `just setup_githooks`.
+Add the crate to your project:
 
-## Choose the package shape
+```toml
+[dependencies]
+oido-rs = "0.1"
+```
 
-Both targets compile by default:
+The package is called `oido-rs`, but the library is imported as `oido`:
 
-- Keep `src/lib.rs` and `src/main.rs` for a library with a companion binary.
-- Delete `src/main.rs` and the `[[bin]]` section for a library-only crate.
-- Delete `src/lib.rs` and the `[lib]` section for a binary-only crate, then
-  replace the library call in `src/main.rs` with the application entry point.
+```rust
+use oido::{BeamConfig, Decoding, LanguageModel, Model, Transcriber};
 
-## Install the tools
+fn transcribe(
+    model_blob: &[u8],
+    lm_blob: &[u8],
+    pcm: &[i16],
+) -> Result<String, Box<dyn core::error::Error>> {
+    let model = Model::parse(model_blob)?;
+    let lm = LanguageModel::parse(lm_blob)?;
+    let mut transcriber = Transcriber::new(
+        &model,
+        Decoding::Beam {
+            language_model: Some(&lm),
+            config: BeamConfig::default(),
+        },
+    )?;
+    Ok(transcriber.transcribe(pcm)?)
+}
+```
 
-The pinned Rust toolchain is installed automatically by rustup. Local recipes
-also use these tools:
+The audio is one utterance of 16 kHz mono PCM16. Audio shorter than 20 ms gives
+an empty text. The working memory grows with the length of the utterance, so a
+chip needs PSRAM. `Decoding::Greedy` skips the beam search and the language
+model.
+
+To transcribe live audio, feed it to a `Segmenter` in blocks of
+`BLOCK_SAMPLES` samples. The segmenter collects one utterance into a buffer
+that you own. `feed` returns a `SegmentEvent`; when it is
+`SegmentEvent::UtteranceReady`, pass `utterance()` to the transcriber and call
+`restart` to listen for the next one.
+
+The model parsers read the files in place and need them at a 16-byte boundary.
+A firmware can embed a model at that alignment, and the file must exist when
+the firmware builds:
+
+```rust
+static MODEL: &oido::Aligned<[u8]> = oido::include_aligned_bytes!("model.tnm");
+let model = oido::Model::parse(&MODEL.0)?;
+```
+
+On a chip with two cores, implement the `Parallel` trait and pass it to
+`Transcriber::with_parallel`. The transcripts stay the same, and the frames and
+output channels that are independent run in two jobs.
+
+Speech recognition is bound by the processor, so build this crate for speed
+even when you build the rest of your firmware for size:
+
+```toml
+[profile.release.package.oido-rs]
+opt-level = 3
+```
+
+## Models
+
+The library ships no model. Download the pinned v2B acoustic model
+(`oido_v2b.tnm`) and the language model (`oido_v2.tlm`) from the
+[Hugging Face revision](https://huggingface.co/lokutor-ai/oido-v2-realtime-int4/tree/7cd4c5a5e942e691a572000b1952386c9fad5c80)
+that this port is tested against. From a clone of this repository, run
+`just download_models` to download them, together with three test clips, into
+`models/`.
+
+The model files are licensed under CC BY-NC-SA 4.0 with Lokutor's terms of use,
+which exclude commercial use without a written license. They are never part of
+the crate.
+
+## Platforms
+
+The crate is `no_std` and needs only `alloc`, so it builds for any target that
+has an allocator. CI builds and tests it for the ESP32-S3 (Xtensa) and for
+Linux x86_64.
+
+The ESP32-S3 vector unit speeds up the quantized layers. It turns on with the
+`esp32s3ops` target feature, which the ESP toolchain provides for the chip.
+Other targets use portable code that gives the same results.
+
+## Development
+
+### Requirements
+
+- Rust and [rustup](https://rustup.rs).
+- The ESP Rust toolchain installed with
+  [`espup`](https://github.com/esp-rs/espup). The repository pins version
+  1.100.0.0:
+
+  ```sh
+  espup install --toolchain-version 1.100.0.0 --targets esp32s3
+  . "$HOME/export-esp.sh"
+  ```
+
+- The standard Rust 1.100.1 toolchain, with the `clippy` and
+  `llvm-tools-preview` components, for the computer builds and tests:
+
+  ```sh
+  rustup toolchain install 1.100.1 --profile minimal --component clippy,llvm-tools-preview
+  ```
 
 - [just](https://just.systems) for task execution.
 - [cargo-nextest](https://nexte.st) for running tests.
 - [dprint](https://dprint.dev) 0.56.1 and nightly rustfmt for formatting.
 - [cargo-deny](https://embarkstudios.github.io/cargo-deny/) for dependency
   policy.
+- [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) for coverage.
 - [TruffleHog](https://github.com/trufflesecurity/trufflehog) for secret
   scanning.
 - [git-cliff](https://git-cliff.org) for changelog generation.
-- [cargo-llvm-cov](https://github.com/taiki-e/cargo-llvm-cov) for coverage.
 - [zizmor](https://docs.zizmor.sh) for GitHub Actions auditing.
 - [shellcheck](https://www.shellcheck.net) for hook validation.
+- `curl` and `shasum`, which `just download_models` uses.
 
 On macOS with Homebrew, install the packaged tools with:
 
@@ -61,41 +151,44 @@ cargo install cargo-llvm-cov
 rustup toolchain install nightly --profile minimal --component rustfmt
 ```
 
-## Run common tasks
+### Common tasks
 
-Run `just` to list every recipe.
+Run `just` to list every recipe. Recipes with the suffix `_s3` run for the
+ESP32-S3, and recipes with the suffix `_host` run for your computer. The
+unsuffixed recipe runs both.
 
 ```sh
+just download_models
 just build
+just build_s3
+just build_host
 just release
 just test
+just test_doc
 just coverage
 just fmt
 just fmt_check
-just lint "-- -D warnings"
+just clippy "-- -D warnings"
 just doc
 just deny
 just scan_secrets
 just check
+just setup_githooks
 ```
 
-`just check` is the local quality gate. It verifies formatting, runs Clippy
-with warnings denied, builds documentation with warnings denied, checks the
-dependency policy, and runs the tests.
+`just check` is the local quality gate. It verifies formatting, runs Clippy and
+rustdoc with warnings denied for both targets, checks the dependency policy, and
+runs the tests.
 
-`just test` runs all test targets with cargo-nextest, followed by documentation
-tests with `cargo test --doc`. Its first argument is passed to nextest; its
-optional second argument is passed to the documentation test command:
+The tests run on your computer with the standard toolchain. `just test` and
+`just coverage` download the models first and reuse them on later runs. Several
+tests compare the output of the port with golden values, which are transcripts
+and digests recorded from the C engine.
 
-```sh
-just test "-E 'test(greeting)'"
-just test "--release" "--release"
-```
+Pass extra arguments to nextest through the first argument of `just test`,
+for example `just test "-E 'test(transcriber)'"`.
 
-`just coverage` runs test targets with cargo-nextest through cargo-llvm-cov
-and writes an LCOV report to `lcov.info` by default.
-
-## Enable the Git hooks
+### Enable the Git hooks
 
 Install the tracked pre-commit hook with:
 
@@ -106,7 +199,7 @@ just setup_githooks
 The hook scans staged files for secrets, checks formatting, runs Clippy, and
 checks dependencies with cargo-deny.
 
-## Update the changelog
+### Update the changelog
 
 Commits follow the
 [Conventional Commits](https://www.conventionalcommits.org) specification.
@@ -119,12 +212,14 @@ just changelog 0.1.0
 
 Review and commit `CHANGELOG.md` before publishing.
 
-## Run continuous integration
+### Continuous integration
 
 GitHub Actions provides:
 
-- Cross-platform builds, tests, and Clippy checks.
-- Formatting, documentation, and dependency-policy checks.
+- A build, Clippy and documentation check for the ESP32-S3.
+- A build, Clippy, documentation check, test run and coverage report on Linux
+  x86_64. The report goes to [Coveralls](https://coveralls.io/github/veeso/oido-rs).
+- Formatting and dependency-policy checks.
 - TruffleHog secret scanning.
 - zizmor workflow-security auditing.
 - Manual crates.io dry runs and trusted publishing.
@@ -132,7 +227,7 @@ GitHub Actions provides:
 Every external action is pinned to a verified release commit. Checkout steps do
 not persist credentials, and each workflow declares explicit permissions.
 
-## Publish the crate
+### Publish the crate
 
 Generate and review the changelog section for the package version, then open
 the `Publish` workflow in GitHub Actions. The workflow defaults to a dry run.
@@ -146,6 +241,24 @@ For a local package verification without uploading:
 just publish "--dry-run --allow-dirty"
 ```
 
+The package is verified on your computer, because its users build it without
+the ESP configuration of this repository.
+
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [AI policy](AI_POLICY.md)
+before you submit a change.
+
 ## License
 
-This project is licensed under the [MIT License](LICENSE).
+`oido-rs` is licensed under the
+[GNU General Public License, version 3 only](LICENSE). A program that links it
+is distributed under the same license.
+
+Copyright (C) 2026 Christian Visintin, for the Rust port.
+
+It is a port of Oído, Copyright (C) 2026 Hashing Works, S.L.L. (Lokutor).
+
+The model files are not part of the crate. They are licensed under CC BY-NC-SA
+4.0 with Lokutor's terms of use, which exclude commercial use without a written
+license.
