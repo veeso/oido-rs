@@ -1,31 +1,38 @@
 [package]
-name = "rust-template"
+name = "oido-rs"
 version = "0.1.0"
 authors = ["Christian Visintin <christian.visintin@veeso.dev>"]
-categories = ["development-tools"]
+categories = ["embedded", "multimedia::audio", "no-std"]
+documentation = "https://docs.rs/oido-rs"
 edition = "2024"
 include = [
   "/CHANGELOG.md",
-  "/Cargo.lock",
   "/Cargo.toml",
   "/LICENSE",
   "/README.md",
   "/src/**",
 ]
-keywords = ["rust", "starter", "template"]
-license = "MIT"
+keywords = [
+  "asr",
+  "esp32s3",
+  "speech-recognition",
+  "speech-to-text",
+  "voice",
+]
+license = "GPL-3.0-only"
+publish = true
 readme = "README.md"
-repository = "https://github.com/veeso/rust-template"
-rust-version = "1.98.0"
-description = "A reusable Rust project template with batteries-included development tooling."
+repository = "https://github.com/veeso/oido-rs"
+rust-version = "1.94.1"
+description = "Unofficial no_std Rust port of the Oído on-device speech-to-text engine. Runs anywhere with alloc, with optional ESP32-S3 vector speed-ups."
 
 [lib]
-name = "rust_template"
+name = "oido"
 path = "src/lib.rs"
 
-[[bin]]
-name = "rust-template"
-path = "src/main.rs"
+[dependencies]
+bytemuck = { version = "1", default-features = false }
+libm = { version = "0.2", default-features = false }
 
 [lints.rust]
 ambiguous_negative_literals = "warn"
@@ -33,6 +40,8 @@ missing_debug_implementations = "warn"
 redundant_imports = "warn"
 redundant_lifetimes = "warn"
 trivial_numeric_casts = "warn"
+# The ESP32-S3 vector unit, which the computer toolchain does not know.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_feature, values("esp32s3ops"))'] }
 unsafe_op_in_unsafe_fn = "warn"
 unused_lifetimes = "warn"
 
@@ -66,9 +75,11 @@ unnecessary_safety_doc = "warn"
 unneeded_field_pattern = "warn"
 unused_result_ok = "warn"
 
+# The default debug profile is too slow and too big for the ESP32-S3.
+[profile.dev]
+opt-level = "s"
+
 [profile.release]
 codegen-units = 1
-lto = true
+lto = "fat"
 opt-level = 3
-panic = "abort"
-strip = true

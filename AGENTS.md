@@ -4,12 +4,24 @@ Guidance for coding agents working in this repository.
 
 ## Project context
 
-This repository is a reusable Rust project template. It starts as one Cargo
-package with both library and binary targets and no third-party Rust
-dependencies.
+This repository is the `oido-rs` crate: an unofficial `no_std` Rust port of the
+[Oído](https://github.com/lokutor-ai/oido) on-device speech-to-text engine, at
+upstream commit `c8d60325ba8bffd4bad65a9ac63c713ee64d1aae`. It is one Cargo
+package. The package is named `oido-rs`, and its library target is named
+`oido`, so users write `use oido::…`.
 
-The toolchain is pinned to Rust 1.98.0 with edition 2024. Keep
-`rust-toolchain.toml` and `package.rust-version` in `Cargo.toml` synchronized.
+The toolchain is the espup `esp` toolchain 1.100.0.0 with edition 2024. The
+library also builds and tests on regular computers with the standard Rust
+toolchain 1.100.1. Keep these synchronized:
+
+- `rust-toolchain.toml`
+- `package.rust-version` in `Cargo.toml`
+- `host_toolchain` in `just/build.just`
+- the `version:` input of `esp-rs/xtensa-toolchain` and every
+  `RUSTUP_TOOLCHAIN` in `.github/workflows/`
+
+The license is `GPL-3.0-only`. The Oído models are licensed under CC BY-NC-SA
+4.0 with Lokutor's terms. Never commit or package them.
 
 ## Working rules
 
@@ -22,16 +34,35 @@ The toolchain is pinned to Rust 1.98.0 with edition 2024. Keep
   workflows change.
 - Use `git`; never use `jj` or git worktrees.
 - Never open a GitHub issue without prior user approval.
+- Never change a golden value to make a failing test pass. A mismatch is a bug
+  in the change, or a real change in behavior to investigate and report.
 - Do not stage or commit local plans. Planning state belongs under the ignored
   `docs/superpowers/`, `.superpowers/`, or `.claude/plans/` directories.
 
 ## Source layout
 
-- `src/lib.rs` contains the public library API and its focused unit tests.
-- `src/main.rs` is the binary entry point and may call the library API.
-- Keep both targets unless the requested project is explicitly library-only or
-  binary-only.
+- `src/lib.rs` is the public API of the port: model parsing, the segmenter, and
+  the transcriber. It must build for both the ESP32-S3 and the computer.
+- `src/test_support.rs` is `#[cfg(test)]`. It loads the models and clips from
+  the ignored `models/` directory and holds the `Digest` of the golden tests.
+  It uses `std` and must never compile for the chip.
+- The tests compare the port with golden values, which are transcripts and
+  FNV-1a digests recorded from the C engine. The C engine is not part of this
+  repository.
+- The Oído models and test clips are downloaded into the ignored `models/`
+  directory by `just download_models`. The tests need them.
+- `.cargo/config.toml` sets the default target `xtensa-esp32s3-none-elf` and
+  `build-std`. The standard-toolchain recipes override both with
+  `cargo +<host toolchain> … --target host-tuple`.
 - Use `module_name.rs`; never introduce `mod.rs`.
+
+## ESP notes
+
+- Load `$HOME/export-esp.sh` before building for the chip.
+- Avoid `std` in the library; use `core` and `alloc`.
+- The ESP32-S3 vector code is behind the `esp32s3ops` target feature.
+- The package is verified for publication on the host toolchain, because its
+  users build it without this repository's ESP configuration.
 
 ## Rust conventions
 
@@ -54,22 +85,31 @@ recipe, add a focused recipe before using it.
 Run `just` to list every command. The primary recipes are:
 
 ```sh
+just download_models
 just build
+just build_s3
+just build_host
 just release
 just test
+just test_doc
 just coverage
 just fmt
 just fmt_check
-just lint "-- -D warnings"
+just clippy "-- -D warnings"
 just doc
 just deny
+just publish "--dry-run --allow-dirty"
 just scan_secrets
 just check
 just setup_githooks
 ```
 
+Recipes with the suffix `_s3` run for the chip, and recipes with the suffix
+`_host` run for the computer. The unsuffixed recipe runs both. `just test` and
+`just coverage` download the models first.
+
 `just check` is the required local quality gate. It runs formatting checks,
-Clippy with warnings denied, rustdoc with warnings denied, cargo-deny, and the
+Clippy and rustdoc with warnings denied for both targets, cargo-deny, and the
 test suite.
 
 When invoking compilation or test commands from the CLI, never request
@@ -80,8 +120,10 @@ the local cap in tracked project files.
 
 The local recipes expect:
 
-- Rust and rustup.
+- espup with the `esp` toolchain 1.100.0.0, and rustup.
+- The standard Rust toolchain 1.100.1 with `clippy` and `llvm-tools-preview`.
 - just.
+- curl and shasum for `just download_models`.
 - cargo-nextest for running tests.
 - dprint 0.56.1 and nightly rustfmt.
 - cargo-deny.

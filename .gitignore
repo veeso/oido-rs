@@ -24,3 +24,6 @@ Thumbs.db
 /docs/superpowers/
 /.superpowers/
 /.claude/plans/
+
+# Downloaded Oído models and test clips
+/models/
